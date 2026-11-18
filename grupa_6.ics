@@ -646,9 +646,9 @@ BEGIN:VEVENT
 SUMMARY:Chemia ogólna i medyczna
 DTSTART:20261118T130000
 DTEND:20261118T143000
-DESCRIPTION:Chemia ogólna i medyczna\nWykład 1\nProf. Sabina Galiniak\nG
- 4 -104/105
-LOCATION:G4 -104/105
+DESCRIPTION:Chemia ogólna i medyczna\nWykład 1\nProf. Sabina Galiniak\nO
+ NLINE
+LOCATION:ONLINE
 END:VEVENT
 BEGIN:VEVENT
 SUMMARY:WF 1\,2\,3
