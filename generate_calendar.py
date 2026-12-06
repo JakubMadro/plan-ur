@@ -7,7 +7,7 @@ from datetime import datetime, time
 import openpyxl
 from icalendar import Calendar, Event
 
-EXCEL_URL = os.environ.get("EXCEL_URL", "https://www.ur.edu.pl/files/user_directory/299/plan/Plan%20zaj%C4%99%C4%87%206%20lekarski%20semestr%20zimowy%202026-2027%2C%20aktualizacja%2025.11.2026.xlsx")
+EXCEL_URL = os.environ.get("EXCEL_URL", "https://www.ur.edu.pl/files/user_directory/307/1%20ROK%20ZIMA%202026_2027..xlsx")
 
 def download_excel(url, output_path):
     """Pobiera plik Excel z podanego adresu URL z pominięciem ew. błędu certyfikatu SSL."""
