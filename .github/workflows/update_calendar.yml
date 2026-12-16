@@ -24,15 +24,27 @@ jobs:
 
       - name: Instalacja zależności
         run: |
-          pip install openpyxl icalendar
+          pip install -r requirements.txt
 
-      - name: Generowanie kalendarza ICS dla Grupy 6
+      # Skrypt sam znajduje aktualny link do planu na stronie UR.
+      # Kod wyjścia 3 = nie znaleziono linku i użyto ostatniego znanego adresu:
+      # kalendarze i tak są publikowane, a workflow kończy się na czerwono na końcu.
+      - name: Generowanie kalendarzy ICS (grupy 6 i 13)
+        id: generate
         run: |
-          python generate_calendar.py 6 grupa_6.ics
-          
-      - name: Generowanie kalendarza ICS dla Grupy 13
-        run: |
-          python generate_calendar.py 13 grupa_13.ics
+          fallback=false
+          for group in 6 13; do
+            set +e
+            python generate_calendar.py "$group" "grupa_${group}.ics"
+            code=$?
+            set -e
+            if [ "$code" -eq 3 ]; then
+              fallback=true
+            elif [ "$code" -ne 0 ]; then
+              exit "$code"
+            fi
+          done
+          echo "fallback=$fallback" >> "$GITHUB_OUTPUT"
 
       - name: Publikacja na GitHub Pages
         uses: peaceiris/actions-gh-pages@v3
@@ -41,3 +53,9 @@ jobs:
           publish_dir: .
           destination_dir: .
           keep_files: true
+
+      - name: Zgłoszenie problemu z linkiem do planu
+        if: steps.generate.outputs.fallback == 'true'
+        run: |
+          echo "::error::Nie znaleziono linku do planu na stronie UR. Użyto ostatniego znanego adresu (FALLBACK_EXCEL_URL). Sprawdź stronę i ustaw LINK_TEXT albo zaktualizuj FALLBACK_EXCEL_URL."
+          exit 1

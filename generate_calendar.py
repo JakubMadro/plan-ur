@@ -1,30 +1,98 @@
 import sys
 import os
 import re
+import html
+import unicodedata
 import urllib.request
+import urllib.parse
 import ssl
 from datetime import datetime, time
 import openpyxl
 from icalendar import Calendar, Event
 
-EXCEL_URL = os.environ.get("EXCEL_URL", "https://www.ur.edu.pl/files/user_directory/307/1%20ROK%20ZIMA%202026_2027_.xlsx")
+# Strona, na której UR publikuje linki do planów. Adresy plików często się zmieniają,
+# ale tekst linku ("I rok kierunek Lekarski") zostaje ten sam.
+SCHEDULE_PAGE_URL = os.environ.get(
+    "SCHEDULE_PAGE_URL",
+    "https://www.ur.edu.pl/pl/collegium-medicum-2/collegium-medicum/jednostki/wydzial-medyczny/student/lekarski/rozklady-zajec",
+)
+# Tekst linku do szukania (bez rozróżniania wielkości liter i białych znaków).
+LINK_TEXT = os.environ.get("LINK_TEXT", "I rok kierunek lekarski")
 
-def download_excel(url, output_path):
-    """Pobiera plik Excel z podanego adresu URL z pominięciem ew. błędu certyfikatu SSL."""
+# Ostatni znany działający adres - używany, gdy nie uda się znaleźć linku na stronie.
+FALLBACK_EXCEL_URL = "https://www.ur.edu.pl/files/user_directory/307/1%20ROK%20ZIMA%202026_2027_.xlsx"
+# Jawnie ustawiony EXCEL_URL pomija wyszukiwanie na stronie.
+EXCEL_URL = os.environ.get("EXCEL_URL")
+
+HEADERS = {
+    "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, Gecko) Chrome/120.0.0.0 Safari/537.36",
+    "Referer": "https://www.ur.edu.pl/",
+}
+
+
+def _ssl_context():
+    """Kontekst SSL z pominięciem ew. błędu certyfikatu serwera UR."""
     ctx = ssl.create_default_context()
     ctx.check_hostname = False
     ctx.verify_mode = ssl.CERT_NONE
-    
-    req = urllib.request.Request(
-        url,
-        headers={
-            "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, Gecko) Chrome/120.0.0.0 Safari/537.36",
-            "Referer": "https://www.ur.edu.pl/"
-        }
-    )
-    with urllib.request.urlopen(req, context=ctx) as response:
-        with open(output_path, "wb") as f:
-            f.write(response.read())
+    return ctx
+
+
+def _fetch(url):
+    req = urllib.request.Request(url, headers=HEADERS)
+    with urllib.request.urlopen(req, context=_ssl_context(), timeout=60) as response:
+        return response.read()
+
+
+def _normalize(text):
+    text = unicodedata.normalize("NFKC", html.unescape(text))
+    return " ".join(text.split()).casefold()
+
+
+def find_excel_links(page_html, base_url):
+    """Zwraca listę (tekst linku, pełny URL) dla wszystkich linków do plików .xlsx na stronie."""
+    links = []
+    for m in re.finditer(r'<a\b[^>]*href="([^"]+\.xlsx?)"[^>]*>(.*?)</a>', page_html, re.S | re.I):
+        text = re.sub(r"<[^>]+>", " ", m.group(2))
+        url = urllib.parse.urljoin(base_url, html.unescape(m.group(1)))
+        links.append((" ".join(html.unescape(text).split()), url))
+    return links
+
+
+def find_excel_url(page_html, base_url, link_text):
+    """Szuka linku do .xlsx, którego tekst dokładnie odpowiada link_text. Zwraca URL albo None."""
+    wanted = _normalize(link_text)
+    matches = [url for text, url in find_excel_links(page_html, base_url) if _normalize(text) == wanted]
+    return matches[0] if matches else None
+
+
+def resolve_excel_url():
+    """Ustala adres pliku Excel. Zwraca (url, czy_uzyto_fallbacku)."""
+    if EXCEL_URL:
+        print(f"Używam EXCEL_URL ze zmiennej środowiskowej: {EXCEL_URL}")
+        return EXCEL_URL, False
+    try:
+        page = _fetch(SCHEDULE_PAGE_URL).decode("utf-8", errors="replace")
+        url = find_excel_url(page, SCHEDULE_PAGE_URL, LINK_TEXT)
+        if url:
+            print(f"Znaleziono link \"{LINK_TEXT}\" na stronie UR: {url}")
+            if url != FALLBACK_EXCEL_URL:
+                print("Uwaga: adres różni się od FALLBACK_EXCEL_URL w skrypcie - warto go zaktualizować.")
+            return url, False
+        print(f"::warning::Nie znaleziono linku \"{LINK_TEXT}\" na stronie {SCHEDULE_PAGE_URL}")
+        for text, link in find_excel_links(page, SCHEDULE_PAGE_URL):
+            if text:
+                print(f"  dostępny link: {text!r} -> {link}")
+    except Exception as e:
+        print(f"::warning::Nie udało się pobrać strony z planami: {e}")
+    print(f"Używam ostatniego znanego adresu: {FALLBACK_EXCEL_URL}")
+    return FALLBACK_EXCEL_URL, True
+
+
+def download_excel(url, output_path):
+    """Pobiera plik Excel z podanego adresu URL."""
+    with open(output_path, "wb") as f:
+        f.write(_fetch(url))
 
 def parse_schedule(excel_path, target_group="6"):
     """Parsuje rozkład zajęć z pliku Excel dla wskazanej grupy ćwiczeniowej."""
@@ -153,9 +221,15 @@ if __name__ == "__main__":
     out_path = sys.argv[2] if len(sys.argv) > 2 else f"grupa_{group}.ics"
     
     excel_file = "plan_current.xlsx"
-    print(f"Pobieranie aktualnego planu z UR ({EXCEL_URL})...")
-    download_excel(EXCEL_URL, excel_file)
+    url, used_fallback = resolve_excel_url()
+    print(f"Pobieranie aktualnego planu z UR ({url})...")
+    download_excel(url, excel_file)
     
     print(f"Parsowanie planu dla grupy {group}...")
     events = parse_schedule(excel_file, target_group=group)
     generate_ics(events, out_path, title=f"Plan Zajęć UR - Grupa {group}")
+
+    if used_fallback:
+        # Kalendarz jest wygenerowany, ale sygnalizujemy problem (kod 3),
+        # żeby workflow mógł go opublikować i dopiero potem oznaczyć się na czerwono.
+        sys.exit(3)
