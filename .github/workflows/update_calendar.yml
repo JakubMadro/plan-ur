@@ -5,6 +5,11 @@ on:
     # Uruchamiaj codziennie o 5:00 UTC (7:00 czasu polskiego)
     - cron: '0 5 * * *'
   workflow_dispatch: # Umożliwia ręczne uruchomienie z panelu GitHub
+    inputs:
+      test_telegram:
+        description: Wyślij wiadomość próbną na Telegram
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -25,6 +30,19 @@ jobs:
       - name: Instalacja zależności
         run: |
           pip install -r requirements.txt
+
+      # Ostatnio opublikowane kalendarze, z którymi porównujemy nowy plan.
+      # Trzymane poza katalogiem repozytorium, żeby nie trafiły na GitHub Pages.
+      - name: Pobranie poprzednich kalendarzy
+        run: |
+          mkdir -p "$RUNNER_TEMP/poprzednie"
+          git fetch --depth=1 origin gh-pages
+          for group in 6 13; do
+            file="grupa_${group}.ics"
+            if git cat-file -e "FETCH_HEAD:$file"; then
+              git show "FETCH_HEAD:$file" > "$RUNNER_TEMP/poprzednie/$file"
+            fi
+          done
 
       # Skrypt sam znajduje aktualny link do planu na stronie UR.
       # Kod wyjścia 3 = nie znaleziono linku i użyto ostatniego znanego adresu:
@@ -47,6 +65,7 @@ jobs:
           echo "fallback=$fallback" >> "$GITHUB_OUTPUT"
 
       - name: Publikacja na GitHub Pages
+        id: publish
         uses: peaceiris/actions-gh-pages@v3
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
@@ -59,3 +78,22 @@ jobs:
         run: |
           echo "::error::Nie znaleziono linku do planu na stronie UR. Użyto ostatniego znanego adresu (FALLBACK_EXCEL_URL). Sprawdź stronę i ustaw LINK_TEXT albo zaktualizuj FALLBACK_EXCEL_URL."
           exit 1
+
+      # Sekrety: TELEGRAM_BOT_TOKEN oraz TELEGRAM_CHAT_ID_6 i/lub TELEGRAM_CHAT_ID_13.
+      # Grupa bez ustawionego czatu jest pomijana.
+      - name: Powiadomienia o zmianach na Telegram
+        if: ${{ !cancelled() && steps.publish.outcome == 'success' }}
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID_6: ${{ secrets.TELEGRAM_CHAT_ID_6 }}
+          TELEGRAM_CHAT_ID_13: ${{ secrets.TELEGRAM_CHAT_ID_13 }}
+          TEST_TELEGRAM: ${{ inputs.test_telegram }}
+        run: |
+          status=0
+          for group in 6 13; do
+            if [ "$TEST_TELEGRAM" = "true" ]; then
+              python notify_changes.py "$group" --test || status=1
+            fi
+            python notify_changes.py "$group" "$RUNNER_TEMP/poprzednie/grupa_${group}.ics" "grupa_${group}.ics" || status=1
+          done
+          exit "$status"
